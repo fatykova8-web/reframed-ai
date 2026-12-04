@@ -116,6 +116,7 @@ export type Recommendation = {
   explanation: string;
   visualPrompt: string;
   moodboardImage?: string | null;
+  moodboardError?: string;
   uploadedItemImage?: string | null;
   qualityScores?: RecommendationScore;
   rating?: 'Love It' | 'Like It' | 'Not For Me';

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import OpenAI from 'openai';
 import { z } from 'zod';
+import { generateMoodboardImage } from '@/lib/moodboard';
 import { garmentDnaLockText, garmentDnaText } from '@/lib/garmentDna';
 import type { ItemAnalysis, Recommendation } from '@/lib/types';
 
@@ -58,27 +59,6 @@ function safeJsonParse<T>(text: string, fallback: T): T {
 
 function garmentDescriptor(analysis: ItemAnalysis) {
   return garmentDnaText(analysis);
-}
-
-async function generateMoodboardImage(prompt: string, analysis: ItemAnalysis): Promise<string | null> {
-  if (process.env.GENERATE_MOODBOARD_IMAGES !== 'true') return null;
-
-  try {
-    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-    const imageResponse = await openai.images.generate({
-      model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1',
-      prompt: `${prompt}. The central hero object must be the uploaded garment with this exact Garment DNA: ${garmentDescriptor(analysis)}. ${garmentDnaLockText(analysis)} Include that garment clearly and completely in the flat lay, then arrange supporting wardrobe pieces around it. Do not include a human model. Do not include text. Single square image. Clean fashion moodboard, high quality lighting.`,
-      size: '1024x1024'
-    });
-
-    const first = imageResponse.data?.[0] as any;
-    if (first?.b64_json) return `data:image/png;base64,${first.b64_json}`;
-    if (first?.url) return first.url;
-    return null;
-  } catch (error) {
-    console.error('Moodboard image generation failed:', error);
-    return null;
-  }
 }
 
 export async function POST(req: NextRequest) {
@@ -155,7 +135,8 @@ Chosen reference interpretation:
 ${inspirationDirection ? JSON.stringify(inspirationDirection, null, 2) : 'None selected'}
 
 Original look:
-${JSON.stringify(originalLook, null, 2)}
+${JSON.stringify(originalLook, (key, value) =>
+  key === 'moodboardImage' || key === 'uploadedItemImage' ? undefined : value, 2)}
 
 User feedback:
 ${feedback}
@@ -243,21 +224,23 @@ Return ONLY valid JSON:
       );
     }
 
-    const moodboardImage = await generateMoodboardImage(
-      result.recommendation.visualPrompt,
-      analysis
-    );
+    const moodboard = await generateMoodboardImage({
+      analysis,
+      recommendation: result.recommendation,
+      requestId,
+      lookId: originalLook.id
+    });
 
     console.info('[refine-look-debug] Returning JSON response', {
       requestId,
       status: 200,
-      hasMoodboardImage: Boolean(moodboardImage)
+      hasMoodboardImage: Boolean(moodboard.moodboardImage)
     });
 
     return NextResponse.json({
       recommendation: {
         ...result.recommendation,
-        moodboardImage
+        ...moodboard
       }
     });
   } catch (error: any) {

@@ -8,6 +8,7 @@
     "start": "next start"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "@tailwindcss/postcss": "latest",
     "next": "latest",
     "openai": "latest",

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import OpenAI from 'openai';
 import { z } from 'zod';
+import { generateMoodboardImage } from '@/lib/moodboard';
 import { recommendationCriticPrompt, recommendationPrompt } from '@/lib/prompts';
 import { garmentDnaLockText, garmentDnaText } from '@/lib/garmentDna';
 import type {
@@ -382,119 +383,6 @@ function enforceGarmentVisualPrompt(rec: Recommendation, analysis: ItemAnalysis)
   };
 }
 
-async function generateMoodboardImage({
-  analysis,
-  recommendation,
-  requestId,
-  lookId
-}: {
-  analysis: ItemAnalysis;
-  recommendation: Recommendation;
-  requestId?: string;
-  lookId?: string;
-}): Promise<string | null> {
-  if (process.env.GENERATE_MOODBOARD_IMAGES === 'false') {
-    console.info('[generate-looks-debug] Skipping synchronous moodboard image generation', {
-      requestId,
-      lookId,
-      enabled: false
-    });
-    return null;
-  }
-
-  const garmentCategory = String(analysis.category || 'garment').toLowerCase();
-  const blockedGarmentTerms = [
-    garmentCategory,
-    'shirt',
-    'blouse',
-    'top',
-    'dress',
-    'skirt',
-    'jacket',
-    'vest',
-    'sweater',
-    't-shirt',
-    'crop top',
-    'jumpsuit',
-    'overalls'
-  ]
-    .filter((term, index, terms) => Boolean(term) && terms.indexOf(term) === index)
-    .join(', ');
-
-  const collagePrompt = `Create a square fashion outfit inspiration collage / flat-lay for this styling recommendation.
-
-Look title:
-${recommendation.title}
-
-Reference:
-${recommendation.reference || 'No specific reference'}
-
-Unexpected styling move:
-${recommendation.unexpectedMove || 'None'}
-
-Supporting pieces to show:
-${recommendation.pairings.map((pairing) => `- ${pairing}`).join('\n')}
-
-Styling rationale:
-${recommendation.rationale}
-
-Explanation:
-${recommendation.explanation}
-
-Important composition rule:
-- The app will overlay the user's exact uploaded garment photo on top of this collage.
-- Generate the supporting outfit pieces, accessories, color mood, and reference atmosphere around a clean open space in the upper-left area.
-- Do not recreate, repaint, redraw, replace, or include another version of the uploaded garment.
-- Do not include any standalone ${blockedGarmentTerms} that could be mistaken for the uploaded item.
-- Show all key pairing items named in the look, arranged as a polished styling board around the reserved source-item space.
-- Do not show a human model.
-- Do not include text, labels, captions, UI, or watermarks.
-- Keep the composition clean, editorial, and useful for deciding whether to wear the outfit.
-- Use the selected reference as atmosphere and styling taste only; the uploaded garment itself is already handled by the app overlay.
-
-Uploaded garment already handled by overlay:
-${garmentDescriptor(analysis)}`;
-
-  try {
-    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-
-    console.info('[generate-looks-debug] Sending moodboard image request', {
-      requestId,
-      lookId,
-      model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1'
-    });
-
-    const imageResponse = await openai.images.generate({
-      model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1',
-      prompt: collagePrompt,
-      quality: 'low',
-      size: '1024x1024',
-      output_format: 'jpeg',
-      output_compression: 85
-    });
-
-    console.info('[generate-looks-debug] Moodboard image response received', {
-      requestId,
-      lookId,
-      hasData: Boolean(imageResponse.data?.length)
-    });
-
-    const first = imageResponse.data?.[0] as any;
-    if (first?.b64_json) return `data:image/jpeg;base64,${first.b64_json}`;
-    if (first?.url) return first.url;
-    return null;
-  } catch (error: any) {
-    console.error('[generate-looks-debug] Moodboard image generation failed', {
-      requestId,
-      lookId,
-      status: error?.status,
-      message: error?.message,
-      errorBody: error?.error || error?.response?.data || error
-    });
-    return null;
-  }
-}
-
 export async function POST(req: NextRequest) {
   const requestId = crypto.randomUUID();
 
@@ -588,7 +476,7 @@ export async function POST(req: NextRequest) {
 
         return {
           ...groundedRec,
-          moodboardImage: await generateMoodboardImage({
+          ...await generateMoodboardImage({
             analysis,
             recommendation: groundedRec,
             requestId,

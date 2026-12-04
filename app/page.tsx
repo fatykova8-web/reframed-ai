@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CLOTHING_TYPES,
   FABRIC_TYPES,
@@ -135,6 +135,15 @@ export default function Home() {
   const [screen, setScreen] = useState<Screen>('landing');
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [cutouts, setCutouts] = useState<Record<string, string | null>>({});
+  const latestUpload = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (preview) URL.revokeObjectURL(preview);
+    };
+  }, [preview]);
+
 
   const [occasion, setOccasion] = useState<string>('');
   const [feeling, setFeeling] = useState<string>('');
@@ -181,8 +190,14 @@ export default function Home() {
       return;
     }
 
+    const sourceImage = URL.createObjectURL(uploaded);
+    latestUpload.current = sourceImage;
     setFile(uploaded);
-    setPreview(URL.createObjectURL(uploaded));
+    setPreview(sourceImage);
+    void import('@/lib/garmentCutout')
+      .then(({ createGarmentCutout }) => createGarmentCutout(uploaded))
+      .then((cutout) => setCutouts((previous) => ({ ...previous, [sourceImage]: cutout })))
+      .catch(() => setCutouts((previous) => ({ ...previous, [sourceImage]: null })));
     setAnalysis(null);
     setLooks([]);
     setInspirationDirections([]);
@@ -218,6 +233,7 @@ export default function Home() {
         'Could not analyze this item.'
       );
 
+      if (latestUpload.current !== sourceImage) return;
       if (!response.ok || !data.analysis) {
         setError(data.error || 'Could not analyze this item.');
         return;
@@ -242,9 +258,11 @@ export default function Home() {
 
       setScreen('itemDetails');
     } catch (err: any) {
-      setError(err?.message || 'Something went wrong during item recognition.');
+      if (latestUpload.current === sourceImage) {
+        setError(err?.message || 'Something went wrong during item recognition.');
+      }
     } finally {
-      setAnalyzing(false);
+      if (latestUpload.current === sourceImage) setAnalyzing(false);
     }
   }
 
@@ -355,7 +373,20 @@ export default function Home() {
           feeling,
           inspiration,
           inspirationDirection: selectedDirection,
-          originalLook: look,
+          originalLook: {
+            id: look.id,
+            type: look.type,
+            title: look.title,
+            reference: look.reference,
+            unexpectedMove: look.unexpectedMove,
+            pairings: look.pairings,
+            rationale: look.rationale,
+            explanation: look.explanation,
+            visualPrompt: look.visualPrompt,
+            qualityScores: look.qualityScores,
+            rating: look.rating,
+            status: look.status
+          },
           feedback
         })
       });
@@ -374,7 +405,7 @@ export default function Home() {
         ...data.recommendation,
         id: look.id,
         moodboardImage: data.recommendation.moodboardImage ?? null,
-        uploadedItemImage: look.uploadedItemImage ?? preview
+        uploadedItemImage: look.uploadedItemImage
       };
 
       setLooks((prev) =>
@@ -406,6 +437,8 @@ export default function Home() {
   }
 
   function renderLookCard(look: Recommendation, isSaved = false) {
+    const cutout = look.uploadedItemImage ? cutouts[look.uploadedItemImage] : undefined;
+
     return (
       <article
         key={look.id}
@@ -428,26 +461,27 @@ export default function Home() {
             />
           ) : (
             <div className="flex h-full items-center justify-center p-6 text-center">
-              <p className="font-medium text-neutral-500">Collage preview unavailable</p>
+              <p className="font-medium text-neutral-500">{look.moodboardError || 'Collage preview unavailable'}</p>
             </div>
           )}
 
-          {look.uploadedItemImage && (
-            <div className="absolute left-3 top-3 w-[38%] overflow-hidden rounded-2xl border border-white bg-white shadow-xl ring-1 ring-black/5">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={look.uploadedItemImage}
-                alt="Exact uploaded item"
-                className="aspect-square w-full object-cover"
-              />
-              <div className="border-t border-neutral-100 px-2 py-1.5">
-                <p className="text-[0.6rem] font-semibold uppercase tracking-[0.16em] text-neutral-500">
-                  Exact item
-                </p>
-              </div>
-            </div>
+          {look.moodboardImage && cutout && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={cutout}
+              alt="Uploaded garment"
+              className="absolute left-[4%] top-[4%] h-[45%] w-[42%] object-contain object-left-top drop-shadow-md"
+            />
           )}
         </div>
+
+        {look.moodboardImage && look.uploadedItemImage && !cutout && (
+          <p role="status" className="mb-4 text-sm text-neutral-600">
+            {cutout === null
+              ? 'The garment could not be cut out of this photo.'
+              : 'Preparing the garment cutout…'}
+          </p>
+        )}
 
         {look.reference && (
           <div className="mb-4 rounded-2xl border border-neutral-200 bg-neutral-50 p-4">
