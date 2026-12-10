@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { GARMENT_PHOTO_ACCEPT, prepareGarmentPhoto } from '@/lib/garmentPhoto';
 import {
   CLOTHING_TYPES,
   FABRIC_TYPES,
@@ -32,9 +33,6 @@ type ClarifyResult = {
   directions?: InspirationDirection[];
   error?: string;
 };
-
-const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
-const SUPPORTED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
 
 async function readJsonResponse<T>(response: Response, fallbackMessage: string): Promise<T & { error?: string }> {
   const contentType = response.headers.get('content-type') || '';
@@ -68,12 +66,12 @@ async function readJsonResponse<T>(response: Response, fallbackMessage: string):
   } as T & { error?: string };
 }
 
-function fileToBase64(file: File): Promise<string> {
+function photoToBase64(photo: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
     reader.onerror = reject;
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(photo);
   });
 }
 
@@ -133,17 +131,15 @@ function FieldSelect({
 
 export default function Home() {
   const [screen, setScreen] = useState<Screen>('landing');
-  const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [cutouts, setCutouts] = useState<Record<string, string | null>>({});
-  const latestUpload = useRef<string | null>(null);
+  const latestUpload = useRef<symbol | null>(null);
 
   useEffect(() => {
     return () => {
       if (preview) URL.revokeObjectURL(preview);
     };
   }, [preview]);
-
 
   const [occasion, setOccasion] = useState<string>('');
   const [feeling, setFeeling] = useState<string>('');
@@ -157,7 +153,7 @@ export default function Home() {
   const [refiningLookId, setRefiningLookId] = useState<string | null>(null);
   const [savedLooks, setSavedLooks] = useState<Recommendation[]>([]);
   const [error, setError] = useState<string>('');
-  const [analyzing, setAnalyzing] = useState(false);
+  const [uploadStage, setUploadStage] = useState<'preparing' | 'analyzing' | null>(null);
 
   const canGenerate = useMemo(
     () => Boolean(analysis && occasion && feeling),
@@ -174,48 +170,33 @@ export default function Home() {
     const uploaded = e.target.files?.[0];
     if (!uploaded) return;
 
-    if (!SUPPORTED_IMAGE_TYPES.includes(uploaded.type)) {
-      setError('Please upload a PNG, JPG, or WebP image.');
-      return;
-    }
-
-    if (uploaded.size > MAX_UPLOAD_BYTES) {
-      setError('This image is too large. Please upload an image under 3 MB.');
-      console.error('[upload-debug] Upload rejected before API request', {
-        fileName: uploaded.name,
-        fileType: uploaded.type,
-        fileSizeBytes: uploaded.size,
-        maxUploadBytes: MAX_UPLOAD_BYTES
-      });
-      return;
-    }
-
-    const sourceImage = URL.createObjectURL(uploaded);
-    latestUpload.current = sourceImage;
-    setFile(uploaded);
-    setPreview(sourceImage);
-    void import('@/lib/garmentCutout')
-      .then(({ createGarmentCutout }) => createGarmentCutout(uploaded))
-      .then((cutout) => setCutouts((previous) => ({ ...previous, [sourceImage]: cutout })))
-      .catch(() => setCutouts((previous) => ({ ...previous, [sourceImage]: null })));
+    e.currentTarget.value = '';
+    const upload = Symbol();
+    latestUpload.current = upload;
+    setPreview(null);
     setAnalysis(null);
     setLooks([]);
     setInspirationDirections([]);
     setSelectedDirection(null);
     setError('');
-    setAnalyzing(true);
+    setUploadStage('preparing');
 
     try {
-      const imageBase64 = await fileToBase64(uploaded);
-      const requestBody = JSON.stringify({ imageBase64, imageMimeType: uploaded.type });
-      console.info('[upload-debug] Posting analyze-item request', {
-        fileName: uploaded.name,
-        fileType: uploaded.type,
-        fileSizeBytes: uploaded.size,
-        base64Length: imageBase64.length,
-        requestBodyBytes: new Blob([requestBody]).size
-      });
+      const photo = await prepareGarmentPhoto(uploaded);
+      if (latestUpload.current !== upload) return;
 
+      const sourceImage = URL.createObjectURL(photo);
+      setPreview(sourceImage);
+      setUploadStage('analyzing');
+
+      void import('@/lib/garmentCutout')
+        .then(({ createGarmentCutout }) => createGarmentCutout(photo))
+        .then((cutout) => setCutouts((previous) => ({ ...previous, [sourceImage]: cutout })))
+        .catch(() => setCutouts((previous) => ({ ...previous, [sourceImage]: null })));
+
+      const imageBase64 = await photoToBase64(photo);
+      if (latestUpload.current !== upload) return;
+      const requestBody = JSON.stringify({ imageBase64, imageMimeType: photo.type });
       const response = await fetch('/api/analyze-item', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -233,9 +214,11 @@ export default function Home() {
         'Could not analyze this item.'
       );
 
-      if (latestUpload.current !== sourceImage) return;
+      if (latestUpload.current !== upload) return;
       if (!response.ok || !data.analysis) {
-        setError(data.error || 'Could not analyze this item.');
+        setError(response.status === 413
+          ? 'This photo couldn’t be uploaded. Try selecting it again or retaking it.'
+          : data.error || 'Could not analyze this item.');
         return;
       }
 
@@ -258,11 +241,11 @@ export default function Home() {
 
       setScreen('itemDetails');
     } catch (err: any) {
-      if (latestUpload.current === sourceImage) {
+      if (latestUpload.current === upload) {
         setError(err?.message || 'Something went wrong during item recognition.');
       }
     } finally {
-      if (latestUpload.current === sourceImage) setAnalyzing(false);
+      if (latestUpload.current === upload) setUploadStage(null);
     }
   }
 
@@ -653,19 +636,19 @@ export default function Home() {
               )}
               <input
                 type="file"
-                accept="image/png,image/jpeg,image/jpg,image/webp"
+                accept={GARMENT_PHOTO_ACCEPT}
                 onChange={handleUpload}
                 className="absolute inset-0 opacity-0"
               />
             </label>
 
-            {analyzing && (
-              <div className="rounded-2xl bg-neutral-50 p-4 text-sm text-neutral-600">
-                Recognizing item...
+            {uploadStage && (
+              <div role="status" className="rounded-2xl bg-neutral-50 p-4 text-sm text-neutral-600">
+                {uploadStage === 'preparing' ? 'Preparing your photo…' : 'Recognizing item…'}
               </div>
             )}
 
-            {file && !analyzing && (
+            {analysis && !uploadStage && (
               <button
                 onClick={() => navigate('itemDetails')}
                 className="w-full rounded-full bg-black px-6 py-4 font-semibold text-white"

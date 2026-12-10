@@ -31,8 +31,8 @@ function hasTransparentBackground(image: RawImage) {
   return transparent > image.width * image.height * 0.02;
 }
 
-export async function createGarmentCutout(file: File): Promise<string> {
-  const bitmap = await createImageBitmap(file);
+export async function createGarmentCutout(photo: Blob): Promise<string> {
+  const bitmap = await createImageBitmap(photo);
   const canvas = document.createElement('canvas');
   let context: CanvasRenderingContext2D;
 
